@@ -37,3 +37,23 @@ pub fn is_html(content_type: &str) -> bool {
 }
 
 
+pub fn count_words(text: &str) -> u64 {
+    let mut count = 0;
+    let mut in_word = false;
+
+    for c in text.to_lowercase().chars() {
+        let continues_word =
+            c.is_ascii_lowercase() || c.is_ascii_digit() || c == '\'' || c == '’';
+
+        if in_word {
+            if !continues_word {
+                in_word = false;
+            }
+        } else if c.is_ascii_lowercase() {
+            in_word = true;
+            count += 1;
+        }
+    }
+
+    count
+}
