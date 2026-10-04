@@ -1,3 +1,6 @@
+mod stats;
+mod page;
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let url = std::env::args()
