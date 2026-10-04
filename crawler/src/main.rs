@@ -21,8 +21,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("{final_url}");
     println!("{status}");
     println!("{content_type}");
+    println!("{}", is_html(&content_type));
 
     Ok(())
+}
+
+fn is_html(content_type: &str) -> bool {
+    let mime = content_type
+        .split(':')
+        .next()
+        .unwrap_or("")
+        .trim();
+    mime.eq_ignore_ascii_case("text/html")
 }
 
 // pub struct WebStats {
