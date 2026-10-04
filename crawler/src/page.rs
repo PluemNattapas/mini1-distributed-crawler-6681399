@@ -12,3 +12,28 @@ pub fn normalize_link(page: &Url, href: &str) -> Option<Url> {
 pub fn in_scope(base: &Url, url: &Url) -> bool {
     url.as_str().starts_with(base.as_str())
 }
+
+
+
+pub fn extension_of(url: &Url) -> String {
+    let last = url
+        .path_segments()
+        .and_then(|segments| segments.last())
+        .unwrap_or("");
+    match last.rsplit_once('.') {
+        Some((_, ext)) if !ext.is_empty() => ext.to_lowercase(),
+        _ => "html".to_string(),
+    }
+}
+
+
+pub fn is_html(content_type: &str) -> bool {
+    content_type
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .eq_ignore_ascii_case("text/html")
+}
+
+
