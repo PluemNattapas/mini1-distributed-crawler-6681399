@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::fmt;
 
 #[derive(Debug, Default)]
 pub struct WebStats {
@@ -22,5 +23,24 @@ impl WebStats {
 
     pub fn add_words(&mut self, n: u64) {
         self.total_word_count += n;
+    }
+}
+
+impl fmt::Display for WebStats {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        writeln!(
+            f,
+            "files: {}   extensions: {}   words: {}",
+            self.num_files, self.num_exts, self.total_word_count
+        )?;
+
+        let mut exts: Vec<_> = self.ext_counts.iter().collect();
+        exts.sort_by(|a, b| b.1.cmp(a.1).then_with(|| a.0.cmp(b.0)));
+
+        write!(f, " ")?;
+        for (ext, count) in exts {
+            write!(f, "  {ext} {count}")?;
+        }
+        Ok(())
     }
 }

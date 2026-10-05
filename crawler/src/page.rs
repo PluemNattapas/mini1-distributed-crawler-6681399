@@ -14,8 +14,6 @@ pub fn in_scope(base: &Url, url: &Url) -> bool {
     url.as_str().starts_with(base.as_str())
 }
 
-
-
 pub fn extension_of(url: &Url) -> String {
     let last = url
         .path_segments()
@@ -27,7 +25,6 @@ pub fn extension_of(url: &Url) -> String {
     }
 }
 
-
 pub fn is_html(content_type: &str) -> bool {
     content_type
         .split(';')
@@ -37,14 +34,12 @@ pub fn is_html(content_type: &str) -> bool {
         .eq_ignore_ascii_case("text/html")
 }
 
-
 pub fn count_words(text: &str) -> u64 {
     let mut count = 0;
     let mut in_word = false;
 
     for c in text.to_lowercase().chars() {
-        let continues_word =
-            c.is_ascii_lowercase() || c.is_ascii_digit() || c == '\'' || c == '’';
+        let continues_word = c.is_ascii_lowercase() || c.is_ascii_digit() || c == '\'' || c == '’';
 
         if in_word {
             if !continues_word {
@@ -59,12 +54,10 @@ pub fn count_words(text: &str) -> u64 {
     count
 }
 
-
 pub struct ParsedPage {
     pub links: Vec<Url>,
     pub word_count: u64,
 }
-
 
 pub fn parse_html(page: &Url, body: &str) -> ParsedPage {
     let document = Html::parse_document(body);
@@ -72,10 +65,13 @@ pub fn parse_html(page: &Url, body: &str) -> ParsedPage {
     let selector = Selector::parse("a[href], link[href], img[src], script[src]").unwrap();
     let links = document
         .select(&selector)
-        .filter_map(|elem| elem.value().attr("href").or_else(|| elem.value().attr("src")))
+        .filter_map(|elem| {
+            elem.value()
+                .attr("href")
+                .or_else(|| elem.value().attr("src"))
+        })
         .filter_map(|href| normalize_link(page, href))
         .collect();
-
 
     let mut word_count = 0;
     for node in document.root_element().descendants() {
@@ -92,5 +88,5 @@ pub fn parse_html(page: &Url, body: &str) -> ParsedPage {
         }
     }
 
-    ParsedPage {links, word_count}
+    ParsedPage { links, word_count }
 }

@@ -1,16 +1,15 @@
-mod stats;
 mod page;
+mod stats;
 
-use reqwest::{header::CONTENT_TYPE, Client};
+use page::{extension_of, in_scope, is_html, parse_html};
+use reqwest::{Client, header::CONTENT_TYPE};
+use stats::WebStats;
+use std::collections::{HashSet, VecDeque};
 use url::Url;
-
-use page::is_html;
-
 struct Fetched {
     final_url: Url,
     html_body: Option<String>,
 }
-
 
 async fn fetch(client: &Client, url: &Url) -> Option<Fetched> {
     let response = match client.get(url.clone()).send().await {
@@ -42,25 +41,58 @@ async fn fetch(client: &Client, url: &Url) -> Option<Fetched> {
         None
     };
 
-    Some(Fetched{ final_url, html_body })
+    Some(Fetched {
+        final_url,
+        html_body,
+    })
 }
 
+async fn crawl(client: &Client, base: &Url) -> WebStats {
+    let mut stats = WebStats::default();
+    let mut visited: HashSet<Url> = HashSet::new();
+    let mut frontier: VecDeque<Url> = VecDeque::new();
+
+    visited.insert(base.clone());
+    frontier.push_back(base.clone());
+
+    while let Some(url) = frontier.pop_front() {
+        let Some(fetched) = fetch(client, &url).await else {
+            continue;
+        };
+
+        if fetched.final_url != url
+            && (!in_scope(base, &fetched.final_url) || !visited.insert(fetched.final_url.clone()))
+        {
+            continue;
+        }
+
+        let url = fetched.final_url;
+        stats.record_file(extension_of(&url));
+
+        if let Some(body) = fetched.html_body {
+            let parsed = parse_html(&url, &body);
+            stats.add_words(parsed.word_count);
+
+            for link in parsed.links {
+                if in_scope(base, &link) && visited.insert(link.clone()) {
+                    frontier.push_back(link);
+                }
+            }
+        }
+    }
+
+    stats
+}
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let arg = std::env::args().nth(1).ok_or("usage: crawler <base-url>")?;
+    let mut base = Url::parse(&arg)?;
+    base.set_fragment(None);
+
     let client = Client::new();
-    for arg in std::env::args().skip(1) {
+    let stats = crawl(&client, &base).await;
+    println!("{stats:?}");
 
-        let url = Url::parse(&arg)?;
-        match fetch(&client, &url).await {
-
-            Some(f) => println!("ok      {}  html={}  body_bytes={}", 
-                f.final_url, 
-                f.html_body.is_some(),
-                f.html_body.as_ref().map_or(0, |b| b.len())
-            ),
-            None => println!("none    {url}"),
-        }
-    }
     Ok(())
 }
