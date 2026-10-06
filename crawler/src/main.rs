@@ -1,5 +1,6 @@
 mod page;
 mod stats;
+mod store;
 
 use page::{extension_of, in_scope, is_html, parse_html, ParsedPage};
 use reqwest::{Client, header::CONTENT_TYPE};
@@ -179,10 +180,8 @@ async fn crawl(client: &Client, base: &Url) -> WebStats {
     stats
 }
 
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let arg = std::env::args().nth(1).ok_or("usage: crawler <base-url>")?;
-    let mut base = Url::parse(&arg)?;
+async fn run_local(arg: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let mut base = Url::parse(arg)?;
     base.set_fragment(None);
 
     let client = Client::new();
@@ -191,8 +190,41 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let stats = crawl(&client, &base).await;
     let elapsed = start.elapsed();
 
-    println!("\n{stats:?}");
+    println!("\n{stats}");
     println!("took {elapsed:.2?}");
+    Ok(())
+}
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let redis_addr = std::env::var("REDIS_URL")
+        .unwrap_or_else(|_| "redis://127.0.0.1:6379/".to_string());
+
+    match args.first().map(String::as_str) {
+        Some("local") => {
+            let url = args.get(1).ok_or("usage: crawler local <base-url>")?;
+            run_local(url).await?;
+        }
+        Some("submit") => {
+            if args.len() < 2 {
+                return Err("usage: crawler submit <url>...".into());
+            }
+            let mut con = store::connect(&redis_addr).await?;
+            for arg in &args[1..] {
+                let mut base = Url::parse(arg)?;
+                base.set_fragment(None);
+                let job = store::submit_job(&mut con, &base).await?;
+                let note = if job.is_new { "" } else { "  (already submitted)" };
+                println!("job {}  {}{}", job.id, base, note);
+            }
+        }
+        _ => {
+            eprintln!("usage:");
+            eprintln!("  crawler local <base-url>");
+            eprintln!("  crawler submit <url>...");
+        }
+    }
 
     Ok(())
 }
