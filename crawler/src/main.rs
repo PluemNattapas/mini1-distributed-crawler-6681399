@@ -8,6 +8,7 @@ use stats::WebStats;
 use std::collections::{HashSet, VecDeque};
 use url::Url;
 use std::sync::{Arc, Mutex};
+use redis::aio::MultiplexedConnection;
 
 const WORKERS: usize = 10;
 struct Fetched {
@@ -180,6 +181,61 @@ async fn crawl(client: &Client, base: &Url) -> WebStats {
     stats
 }
 
+
+fn http_client() -> reqwest::Result<Client> {
+    Client::builder()
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+}
+
+
+async fn node_worker(id: usize, client: Client, mut con: MultiplexedConnection) {
+    loop {
+        let task = match store::take(&mut con).await {
+            Ok(Some(task)) => task,
+            Ok(None) => {
+                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                continue;
+            }
+            Err(e) => {
+                eprintln!("worker {id}: redis error: {e}");
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                continue;
+            }
+        };
+        println!("worker {id} takes job {} {}", task.job, task.url);
+
+
+        let result = process(&client, &task.url).await;
+
+
+        if let Some(result) = result {
+            if let Err(e) = store::record(&mut con, &task, result).await {
+                eprintln!("worker {id}: redis error: {e}");
+            }
+        }
+
+        if let Err(e) = store::finish(&mut con, task.job).await {
+            eprintln!("worker {id}: redis error: {e}");
+        }
+    }
+}
+
+async fn run_node(redis_addr: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let con = store::connect(redis_addr).await?;
+    let client = http_client()?;
+    println!("node started: {WORKERS} workers, redis {redis_addr}");
+
+    let mut handles = Vec::new();
+    for id in 0..WORKERS {
+        handles.push(tokio::spawn(node_worker(id, client.clone(), con.clone())));
+    }
+    for handle in handles {
+        handle.await?;
+    }
+    Ok(())
+}
+
 async fn run_local(arg: &str) -> Result<(), Box<dyn std::error::Error>> {
     let mut base = Url::parse(arg)?;
     base.set_fragment(None);
@@ -219,6 +275,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 println!("job {}  {}{}", job.id, base, note);
             }
         }
+
+        Some("node") => run_node(&redis_addr).await?,
+    
         _ => {
             eprintln!("usage:");
             eprintln!("  crawler local <base-url>");
