@@ -186,8 +186,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     base.set_fragment(None);
 
     let client = Client::new();
+
+    let start = std::time::Instant::now();
     let stats = crawl(&client, &base).await;
-    println!("{stats:?}");
+    let elapsed = start.elapsed();
+
+    println!("\n{stats:?}");
+    println!("took {elapsed:.2?}");
 
     Ok(())
 }
