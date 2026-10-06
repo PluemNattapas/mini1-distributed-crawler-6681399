@@ -2,6 +2,34 @@ use redis::{aio::MultiplexedConnection, AsyncCommands, RedisResult};
 use url::Url;
 use crate::page::{extension_of, in_scope};
 use crate::PageResult;
+use std::sync::LazyLock;
+
+static TAKE_SCRIPT: LazyLock<redis::Script> = LazyLock::new(|| {
+    redis::Script::new(
+        r#"
+        local url = redis.call('LPOP', KEYS[1])
+        if url then
+            redis.call('INCR', KEYS[2])
+        end
+        return url
+        "#,
+    )
+});
+
+static FINISH_SCRIPT: LazyLock<redis::Script> = LazyLock::new(|| {
+    redis::Script::new(
+        r#"
+        redis.call('INCR', KEYS[1])
+        local in_flight = redis.call('DECR', KEYS[2])
+        if in_flight == 0 and redis.call('LLEN', KEYS[3]) == 0 then
+            redis.call('HSET', KEYS[4], 'status', 'done')
+            redis.call('SREM', KEYS[5], ARGV[1])
+            return 1
+        end
+        return 0
+        "#,
+    )
+});
 
 pub async fn connect(addr: &str) -> RedisResult<MultiplexedConnection> {
     let client = redis::Client::open(addr)?;
@@ -56,15 +84,16 @@ pub async fn take(con: &mut MultiplexedConnection) -> RedisResult<Option<Task>> 
     let jobs: Vec<u64> = con.smembers("jobs:active").await?;
 
     for job in jobs {
-        let popped: Option<String> = con.lpop(job_key(job, "frontier"), None).await?;
+        let popped: Option<String> = TAKE_SCRIPT
+            .key(job_key(job, "frontier"))
+            .key(job_key(job, "in_flight"))
+            .invoke_async(con)
+            .await?;
         let Some(url) = popped else {
             continue;
         };
 
-        let _: i64 = con.incr(job_key(job, "in_flight"), 1).await?;
-
         let base: String = con.hget(job_key(job, "meta"), "url").await?;
-
         let url = Url::parse(&url).expect("stored URL is valid");
         let base = Url::parse(&base).expect("stored base URL is valid");
         return Ok(Some(Task { job, base, url }));
@@ -74,26 +103,16 @@ pub async fn take(con: &mut MultiplexedConnection) -> RedisResult<Option<Task>> 
 }
 
 pub async fn finish(con: &mut MultiplexedConnection, job: u64) -> RedisResult<bool> {
-    let _: i64 = con.incr(job_key(job, "crawled"), 1).await?;
-    let in_flight: i64 = con.decr(job_key(job, "in_flight"), 1).await?;
-    if in_flight > 0 {
-        return Ok(false);
-    }
-
-    let waiting: i64 = con.llen(job_key(job, "frontier")).await?;
-    if waiting > 0 {
-        return Ok(false);
-    }
-
-    let _: () = redis::pipe()
-        .atomic()
-        .hset(job_key(job, "meta"), "status", "done")
-        .ignore()
-        .srem("jobs:active", job)
-        .ignore()
-        .query_async(con)
+    let done: bool = FINISH_SCRIPT
+        .key(job_key(job, "crawled"))
+        .key(job_key(job, "in_flight"))
+        .key(job_key(job, "frontier"))
+        .key(job_key(job, "meta"))
+        .key("jobs:active")
+        .arg(job)
+        .invoke_async(con)
         .await?;
-    Ok(true)
+    Ok(done)
 }
 
 
