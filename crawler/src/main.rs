@@ -1,7 +1,7 @@
 mod page;
 mod stats;
 
-use page::{extension_of, in_scope, is_html, parse_html};
+use page::{extension_of, in_scope, is_html, parse_html, ParsedPage};
 use reqwest::{Client, header::CONTENT_TYPE};
 use stats::WebStats;
 use std::collections::{HashSet, VecDeque};
@@ -47,41 +47,81 @@ async fn fetch(client: &Client, url: &Url) -> Option<Fetched> {
     })
 }
 
-async fn crawl(client: &Client, base: &Url) -> WebStats {
-    let mut stats = WebStats::default();
-    let mut visited: HashSet<Url> = HashSet::new();
-    let mut frontier: VecDeque<Url> = VecDeque::new();
 
-    visited.insert(base.clone());
-    frontier.push_back(base.clone());
+struct PageResult {
+    final_url: Url,
+    parsed: Option<ParsedPage>,
+}
 
-    while let Some(url) = frontier.pop_front() {
-        let Some(fetched) = fetch(client, &url).await else {
-            continue;
+async fn process(client: &Client, url: &Url) -> Option<PageResult> {
+    let fetched = fetch(client, url).await?;
+    let parsed = fetched
+        .html_body
+        .map(|body| parse_html(&fetched.final_url, &body));
+    Some(PageResult { 
+        final_url: fetched.final_url,
+        parsed, 
+    })
+}
+
+
+struct CrawlState {
+    frontier: VecDeque<Url>,
+    visited: HashSet<Url>,
+    stats: WebStats,
+}
+
+impl CrawlState {
+    fn new(base: &Url) -> Self {
+        let mut state = CrawlState {
+            frontier: VecDeque::new(),
+            visited: HashSet::new(),
+            stats: WebStats::default(),
         };
+        state.visited.insert(base.clone());
+        state.frontier.push_back(base.clone());
+        state
+    }
 
-        if fetched.final_url != url
-            && (!in_scope(base, &fetched.final_url) || !visited.insert(fetched.final_url.clone()))
-        {
-            continue;
+
+    fn record(&mut self, base: &Url, requested: &Url, result: PageResult) {
+        let url = result.final_url;
+
+        if url != *requested && (!in_scope(base, &url) || !self.visited.insert(url.clone())) {
+            return;
         }
 
-        let url = fetched.final_url;
-        stats.record_file(extension_of(&url));
+        self.stats.record_file(extension_of(&url));
+        println!("file    {url}");
 
-        if let Some(body) = fetched.html_body {
-            let parsed = parse_html(&url, &body);
-            stats.add_words(parsed.word_count);
-
+        if let Some(parsed) = result.parsed {
+            self.stats.add_words(parsed.word_count);
             for link in parsed.links {
-                if in_scope(base, &link) && visited.insert(link.clone()) {
-                    frontier.push_back(link);
+                if in_scope(base, &link) && self.visited.insert(link.clone()) {
+                    self.frontier.push_back(link);
                 }
             }
         }
     }
+}
 
-    stats
+
+async fn crawl(client: &Client, base: &Url) -> WebStats {
+    let mut state = CrawlState::new(base);
+
+    loop {
+        let Some(url) = state.frontier.pop_front() else {
+            break;
+        };
+
+        let result = process(client, &url).await;
+
+        if let Some(result) = result {
+            state.record(base, &url, result);
+        }
+    }
+
+    state.stats
 }
 
 #[tokio::main]
