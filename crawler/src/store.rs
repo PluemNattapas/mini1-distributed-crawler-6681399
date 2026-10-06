@@ -73,10 +73,27 @@ pub async fn take(con: &mut MultiplexedConnection) -> RedisResult<Option<Task>> 
     Ok(None)
 }
 
-pub async fn finish(con: &mut MultiplexedConnection, job: u64) -> RedisResult<()> {
+pub async fn finish(con: &mut MultiplexedConnection, job: u64) -> RedisResult<bool> {
     let _: i64 = con.incr(job_key(job, "crawled"), 1).await?;
-    let _: i64 = con.decr(job_key(job, "in_flight"), 1).await?;
-    Ok(())
+    let in_flight: i64 = con.decr(job_key(job, "in_flight"), 1).await?;
+    if in_flight > 0 {
+        return Ok(false);
+    }
+
+    let waiting: i64 = con.llen(job_key(job, "frontier")).await?;
+    if waiting > 0 {
+        return Ok(false);
+    }
+
+    let _: () = redis::pipe()
+        .atomic()
+        .hset(job_key(job, "meta"), "status", "done")
+        .ignore()
+        .srem("jobs:active", job)
+        .ignore()
+        .query_async(con)
+        .await?;
+    Ok(true)
 }
 
 

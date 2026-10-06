@@ -215,8 +215,10 @@ async fn node_worker(id: usize, client: Client, mut con: MultiplexedConnection) 
             }
         }
 
-        if let Err(e) = store::finish(&mut con, task.job).await {
-            eprintln!("worker {id}: redis error: {e}");
+        match store::finish(&mut con, task.job).await {
+            Ok(true) => println!("job {} done", task.job),
+            Ok(false) => {}
+            Err(e) => eprintln!("worker {id}: redis error: {e}"),
         }
     }
 }
