@@ -6,6 +6,9 @@ use reqwest::{Client, header::CONTENT_TYPE};
 use stats::WebStats;
 use std::collections::{HashSet, VecDeque};
 use url::Url;
+use std::sync::{Arc, Mutex};
+
+const WORKERS: usize = 10;
 struct Fetched {
     final_url: Url,
     html_body: Option<String>,
@@ -65,10 +68,17 @@ async fn process(client: &Client, url: &Url) -> Option<PageResult> {
 }
 
 
+enum Next {
+    Work(Url),
+    Wait,
+    Done,
+}
+
 struct CrawlState {
     frontier: VecDeque<Url>,
     visited: HashSet<Url>,
     stats: WebStats,
+    in_flight: usize,
 }
 
 impl CrawlState {
@@ -77,6 +87,7 @@ impl CrawlState {
             frontier: VecDeque::new(),
             visited: HashSet::new(),
             stats: WebStats::default(),
+            in_flight: 0,
         };
         state.visited.insert(base.clone());
         state.frontier.push_back(base.clone());
@@ -103,25 +114,69 @@ impl CrawlState {
             }
         }
     }
+
+    fn take(&mut self) -> Next {
+        if let Some(url) = self.frontier.pop_front() {
+            self.in_flight += 1;
+            Next::Work(url)
+        } else if self.in_flight == 0 {
+            Next::Done
+        } else {
+            Next::Wait
+        }
+    }
+
+    fn finish(&mut self) {
+        self.in_flight -= 1;
+    }
+}
+
+
+async fn worker(id: usize, client: Client, base: Url, state: Arc<Mutex<CrawlState>>) {
+    loop {
+        let next = state.lock().unwrap().take();
+        let url = match next {
+            Next::Work(url) => url,
+            Next::Wait => {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                continue;
+            }
+            Next::Done => break,
+        };
+        println!("worker {id} takes {url}");
+
+        let result = process(&client, &url).await;
+
+        {
+            let mut state = state.lock().unwrap();
+            if let Some(result) = result {
+                state.record(&base, &url, result);
+            }
+            state.finish();
+        }
+    }
+    println!("worker {id} done");
 }
 
 
 async fn crawl(client: &Client, base: &Url) -> WebStats {
-    let mut state = CrawlState::new(base);
+    let state = Arc::new(Mutex::new(CrawlState::new(base)));
 
-    loop {
-        let Some(url) = state.frontier.pop_front() else {
-            break;
-        };
-
-        let result = process(client, &url).await;
-
-        if let Some(result) = result {
-            state.record(base, &url, result);
-        }
+    let mut handles = Vec::new();
+    for id in 0..WORKERS {
+        handles.push(tokio::spawn(worker(
+            id,
+            client.clone(),
+            base.clone(),
+            Arc::clone(&state),
+        )));
+    }
+    for handle in handles {
+        handle.await.unwrap();
     }
 
-    state.stats
+    let stats = std::mem::take(&mut state.lock().unwrap().stats);
+    stats
 }
 
 #[tokio::main]
