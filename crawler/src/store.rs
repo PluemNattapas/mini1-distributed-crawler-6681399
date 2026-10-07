@@ -1,7 +1,7 @@
 use redis::{aio::MultiplexedConnection, AsyncCommands, RedisResult};
 use url::Url;
 use crate::page::{extension_of, in_scope};
-use crate::PageResult;
+use crate::fetch::PageResult;
 use std::sync::LazyLock;
 use std::collections::HashMap;
 use crate::stats::WebStats;
