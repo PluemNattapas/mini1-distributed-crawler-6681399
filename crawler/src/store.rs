@@ -3,6 +3,8 @@ use url::Url;
 use crate::page::{extension_of, in_scope};
 use crate::PageResult;
 use std::sync::LazyLock;
+use std::collections::HashMap;
+use crate::stats::WebStats;
 
 static TAKE_SCRIPT: LazyLock<redis::Script> = LazyLock::new(|| {
     redis::Script::new(
@@ -217,5 +219,33 @@ impl std::fmt::Display for JobStatus {
         writeln!(f, "  frontier: {}", self.frontier)?;
         writeln!(f, "  in flight: {}", self.in_flight)?;
         write!(f, "  visited: {}", self.visited)
+    }
+}
+
+pub enum StatsResult {
+    NotFound,
+    NotDone,
+    Done(WebStats),
+}
+
+pub async fn job_stats(con: &mut MultiplexedConnection, job: u64) -> RedisResult<StatsResult> {
+    let (status, totals, exts): (Option<String>, HashMap<String, u64>, HashMap<String, usize>) =
+        redis::pipe()
+            .atomic()
+            .hget(job_key(job, "meta"), "status")
+            .hgetall(job_key(job, "stats"))
+            .hgetall(job_key(job, "exts"))
+            .query_async(con)
+            .await?;
+
+    match status.as_deref() {
+        None => Ok(StatsResult::NotFound),
+        Some("done") => Ok(StatsResult::Done(WebStats {
+            num_files: totals.get("num_files").copied().unwrap_or(0) as usize,
+            num_exts: exts.len(),
+            total_word_count: totals.get("total_word_count").copied().unwrap_or(0),
+            ext_counts: exts,
+        })),
+        Some(_) => Ok(StatsResult::NotDone),
     }
 }

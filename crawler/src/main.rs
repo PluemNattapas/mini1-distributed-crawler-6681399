@@ -34,12 +34,18 @@ enum Cmd {
         #[arg(required = true)]
         urls: Vec<Url>,
     },
-
     Local { url: Url },
 
     Status {
         job: u64,
+
+        #[arg(short, long)]
+        follow: bool,
     },
+    Stats {
+        job: u64
+    },
+
 }
 
 const WORKERS: usize = 10;
@@ -295,25 +301,55 @@ async fn run_submit(redis_addr: &str, urls: Vec<Url>) -> Result<(), Box<dyn std:
     Ok(())
 }
 
-async fn run_status(redis_addr: &str, job: u64) -> Result<(), Box<dyn std::error::Error>> {
+async fn run_status(redis_addr: &str, job: u64, follow: bool,) -> Result<(), Box<dyn std::error::Error>> {
     let mut con = store::connect(redis_addr).await?;
-    match store::job_status(&mut con, job).await? {
-        Some(status) => println!("{status}"),
-        None => return Err(format!("no job with id {job}").into()),
+
+    loop {
+        let Some(status) = store::job_status(&mut con, job).await? else {
+            return Err(format!("no job with id {job}").into());
+        };
+        println!("{status}");
+
+        if !follow || status.status == "done" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    }
+
+    Ok(())
+}
+
+async fn run_stats(redis_addr: &str, job: u64) -> Result<(), Box<dyn std::error::Error>> {
+    let mut con = store::connect(redis_addr).await?;
+    match store::job_stats(&mut con, job).await? {
+        store::StatsResult::Done(stats) => println!("{stats}"),
+        store::StatsResult::NotDone => {
+            return Err(format!(
+                "job {job} is still running; watch it with `crawl status -f {job}`"
+            )
+            .into())
+        }
+        store::StatsResult::NotFound => return Err(format!("no job with id {job}").into()),
+    }
+    Ok(())
+}
+
+async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
+    match cli.command {
+        Cmd::Node => run_node(&cli.redis).await?,
+        Cmd::Submit { urls } => run_submit(&cli.redis, urls).await?,
+        Cmd::Local { url } => run_local(url).await?,
+        Cmd::Status { job, follow } => run_status(&cli.redis, job, follow).await?,
+        Cmd::Stats { job } => run_stats(&cli.redis, job).await?,
     }
     Ok(())
 }
 
 #[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
+async fn main() {
     let cli = Cli::parse();
-
-    match cli.command {
-        Cmd::Node => run_node(&cli.redis).await?,
-        Cmd::Submit { urls } => run_submit(&cli.redis, urls).await?,
-        Cmd::Local { url } => run_local(url).await?,
-        Cmd::Status { job } => run_status(&cli.redis, job).await?,
+    if let Err(e) = run(cli).await {
+        eprintln!("error: {e}");
+        std::process::exit(1);
     }
-
-    Ok(())
 }
