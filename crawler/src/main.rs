@@ -9,6 +9,34 @@ use std::collections::{HashSet, VecDeque};
 use url::Url;
 use std::sync::{Arc, Mutex};
 use redis::aio::MultiplexedConnection;
+use clap::{Parser, Subcommand};
+
+
+#[derive(Parser)]
+#[command(name = "crawl")]
+struct Cli {
+    #[arg(
+        long,
+        global = true,
+        env = "REDIS_URL",
+        default_value = "redis://127.0.0.1:6379/"
+    )]
+    redis: String,
+
+    #[command(subcommand)]
+    command: Cmd,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    Node,
+    Submit {
+        #[arg(required = true)]
+        urls: Vec<Url>,
+    },
+
+    Local { url: Url },
+}
 
 const WORKERS: usize = 10;
 struct Fetched {
@@ -238,8 +266,7 @@ async fn run_node(redis_addr: &str) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-async fn run_local(arg: &str) -> Result<(), Box<dyn std::error::Error>> {
-    let mut base = Url::parse(arg)?;
+async fn run_local(mut base: Url) -> Result<(), Box<dyn std::error::Error>> {
     base.set_fragment(None);
 
     let client = Client::new();
@@ -253,38 +280,25 @@ async fn run_local(arg: &str) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+async fn run_submit(redis_addr: &str, urls: Vec<Url>) -> Result<(), Box<dyn std::error::Error>> {
+    let mut con = store::connect(redis_addr).await?;
+    for mut base in urls {
+        base.set_fragment(None);
+        let job = store::submit_job(&mut con, &base).await?;
+        let note = if job.is_new { "" } else { "  (already submitted)" };
+        println!("job {}  {}{}", job.id, base, note);
+    }
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let redis_addr = std::env::var("REDIS_URL")
-        .unwrap_or_else(|_| "redis://127.0.0.1:6379/".to_string());
+    let cli = Cli::parse();
 
-    match args.first().map(String::as_str) {
-        Some("local") => {
-            let url = args.get(1).ok_or("usage: crawler local <base-url>")?;
-            run_local(url).await?;
-        }
-        Some("submit") => {
-            if args.len() < 2 {
-                return Err("usage: crawler submit <url>...".into());
-            }
-            let mut con = store::connect(&redis_addr).await?;
-            for arg in &args[1..] {
-                let mut base = Url::parse(arg)?;
-                base.set_fragment(None);
-                let job = store::submit_job(&mut con, &base).await?;
-                let note = if job.is_new { "" } else { "  (already submitted)" };
-                println!("job {}  {}{}", job.id, base, note);
-            }
-        }
-
-        Some("node") => run_node(&redis_addr).await?,
-    
-        _ => {
-            eprintln!("usage:");
-            eprintln!("  crawler local <base-url>");
-            eprintln!("  crawler submit <url>...");
-        }
+    match cli.command {
+        Cmd::Node => run_node(&cli.redis).await?,
+        Cmd::Submit { urls } => run_submit(&cli.redis, urls).await?,
+        Cmd::Local { url } => run_local(url).await?,
     }
 
     Ok(())
