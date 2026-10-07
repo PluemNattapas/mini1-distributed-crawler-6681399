@@ -36,6 +36,10 @@ enum Cmd {
     },
 
     Local { url: Url },
+
+    Status {
+        job: u64,
+    },
 }
 
 const WORKERS: usize = 10;
@@ -291,6 +295,15 @@ async fn run_submit(redis_addr: &str, urls: Vec<Url>) -> Result<(), Box<dyn std:
     Ok(())
 }
 
+async fn run_status(redis_addr: &str, job: u64) -> Result<(), Box<dyn std::error::Error>> {
+    let mut con = store::connect(redis_addr).await?;
+    match store::job_status(&mut con, job).await? {
+        Some(status) => println!("{status}"),
+        None => return Err(format!("no job with id {job}").into()),
+    }
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cli = Cli::parse();
@@ -299,6 +312,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Cmd::Node => run_node(&cli.redis).await?,
         Cmd::Submit { urls } => run_submit(&cli.redis, urls).await?,
         Cmd::Local { url } => run_local(url).await?,
+        Cmd::Status { job } => run_status(&cli.redis, job).await?,
     }
 
     Ok(())

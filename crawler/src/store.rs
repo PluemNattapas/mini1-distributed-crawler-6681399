@@ -162,3 +162,60 @@ pub async fn record(
 
     Ok(())
 }
+
+
+pub struct JobStatus {
+    pub id: u64,
+    pub url: String,
+    pub status: String,
+    pub visited: u64,
+    pub crawled: u64,
+    pub frontier: u64,
+    pub in_flight: u64,
+}
+
+
+pub async fn job_status(con: &mut MultiplexedConnection, job: u64) -> RedisResult<Option<JobStatus>> {
+    let (url, status, visited, crawled, frontier, in_flight): (
+        Option<String>,
+        Option<String>,
+        u64,
+        Option<u64>,
+        u64,
+        Option<u64>,
+    ) = redis::pipe()
+        .atomic()
+        .hget(job_key(job, "meta"), "url")
+        .hget(job_key(job, "meta"), "status")
+        .scard(job_key(job, "visited"))
+        .get(job_key(job, "crawled"))
+        .llen(job_key(job, "frontier"))
+        .get(job_key(job, "in_flight"))
+        .query_async(con)
+        .await?;
+
+    let (Some(url), Some(status)) = (url, status) else {
+        return Ok(None);
+    };
+
+    Ok(Some(JobStatus {
+        id: job,
+        url,
+        status,
+        visited,
+        crawled: crawled.unwrap_or(0),
+        frontier,
+        in_flight: in_flight.unwrap_or(0),
+    }))
+}
+
+impl std::fmt::Display for JobStatus {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        writeln!(f, "job {}  {}", self.id, self.url)?;
+        writeln!(f, "  status: {}", self.status)?;
+        writeln!(f, "  crawled: {}", self.crawled)?;
+        writeln!(f, "  frontier: {}", self.frontier)?;
+        writeln!(f, "  in flight: {}", self.in_flight)?;
+        write!(f, "  visited: {}", self.visited)
+    }
+}
